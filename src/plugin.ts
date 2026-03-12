@@ -1,10 +1,12 @@
 import { Resolver } from 'varlock/plugin-lib';
-import ky from 'ky';
+import ky, { type HTTPError } from 'ky';
 import * as openpgp from 'openpgp';
 
 const { ValidationError, SchemaError, ResolutionError } = plugin.ERRORS;
 
 const PASSBOLT_ICON = 'simple-icons:passbolt';
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const AUTH_TIMEOUT = 30_000;
 
 plugin.name = 'passbolt';
 const { debug } = plugin;
@@ -20,6 +22,7 @@ class PassboltPluginInstance {
 
   private cachedDecryptedKey?: openpgp.PrivateKey;
   private cachedJwt?: string;
+  private cachedJwtExpiry?: number;
 
   constructor(readonly id: string) {}
 
@@ -37,6 +40,7 @@ class PassboltPluginInstance {
     this.accessToken = accessToken;
     this.cachedDecryptedKey = undefined;
     this.cachedJwt = undefined;
+    this.cachedJwtExpiry = undefined;
     debug('passbolt instance', this.id, 'set auth - serverUrl:', this.serverUrl);
   }
 
@@ -61,9 +65,14 @@ class PassboltPluginInstance {
       debug('Using provided access token');
       return this.accessToken;
     }
-    if (this.cachedJwt) {
+    if (this.cachedJwt && this.cachedJwtExpiry && Date.now() < this.cachedJwtExpiry) {
       debug('Using cached JWT');
       return this.cachedJwt;
+    }
+    if (this.cachedJwt) {
+      debug('Cached JWT expired, re-authenticating');
+      this.cachedJwt = undefined;
+      this.cachedJwtExpiry = undefined;
     }
     return this.performJwtLogin();
   }
@@ -74,7 +83,9 @@ class PassboltPluginInstance {
     }
 
     debug('Fetching server public key from:', this.serverUrl);
-    const verifyResponse = await ky.get(`${this.serverUrl}/auth/verify.json`).json<{
+    const verifyResponse = await ky.get(`${this.serverUrl}/auth/verify.json`, {
+      timeout: AUTH_TIMEOUT,
+    }).json<{
       body: { fingerprint: string; keydata: string };
     }>();
     const serverPublicKeyArmored = verifyResponse.body.keydata;
@@ -103,6 +114,7 @@ class PassboltPluginInstance {
         user_id: this.userId,
         challenge: encryptedChallenge,
       },
+      timeout: AUTH_TIMEOUT,
     }).json<{
       body: { challenge: string };
     }>();
@@ -113,18 +125,44 @@ class PassboltPluginInstance {
       decryptionKeys: userPrivateKey,
     });
 
-    const responseData = JSON.parse(decryptedResponse.data as string);
+    const responseText = decryptedResponse.data;
+    if (typeof responseText !== 'string') {
+      throw new ResolutionError('Unexpected binary response from JWT login');
+    }
+
+    let responseData: Record<string, unknown>;
+    try {
+      responseData = JSON.parse(responseText);
+    } catch {
+      throw new ResolutionError('Failed to parse JWT login response as JSON');
+    }
 
     if (responseData.verify_token !== verifyToken) {
       throw new ResolutionError('JWT login verify_token mismatch — possible MITM attack');
     }
 
     const jwt = responseData.access_token;
-    if (!jwt) {
+    if (!jwt || typeof jwt !== 'string') {
       throw new ResolutionError('No access_token in JWT login response');
     }
 
     this.cachedJwt = jwt;
+
+    // Parse JWT expiry from payload (base64url-encoded middle segment)
+    try {
+      const payloadB64 = jwt.split('.')[1];
+      if (payloadB64) {
+        const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString());
+        if (typeof payload.exp === 'number') {
+          // Refresh 30s before actual expiry to avoid edge-case failures
+          this.cachedJwtExpiry = payload.exp * 1000 - 30_000;
+        }
+      }
+    } catch {
+      // If we can't parse expiry, the token will be used once then refreshed on 401
+      debug('Could not parse JWT expiry, token will not be cached');
+    }
+
     debug('Successfully authenticated via JWT');
     return jwt;
   }
@@ -156,7 +194,10 @@ class PassboltPluginInstance {
         decryptionKeys: userPrivateKey,
       });
 
-      const plaintext = decrypted.data as string;
+      if (typeof decrypted.data !== 'string') {
+        throw new ResolutionError('Unexpected binary data in decrypted secret');
+      }
+      const plaintext = decrypted.data;
 
       // Passbolt secrets can be JSON (v5 format with password field) or plain strings (legacy)
       try {
@@ -168,15 +209,15 @@ class PassboltPluginInstance {
       } catch {
         return plaintext;
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (err instanceof ResolutionError) throw err;
       return this.handlePassboltError(err, resourceId);
     }
   }
 
-  private handlePassboltError(err: any, resourceId: string): never {
-    const statusCode = err?.response?.status;
-    const errorMsg = err?.message || String(err);
+  private handlePassboltError(err: unknown, resourceId: string): never {
+    const statusCode = (err as HTTPError)?.response?.status;
+    const errorMsg = err instanceof Error ? err.message : String(err);
     debug('Passbolt API error:', { statusCode, errorMsg, resourceId, serverUrl: this.serverUrl });
 
     if (statusCode === 404) {
@@ -369,8 +410,7 @@ plugin.registerDataType({
     if (typeof val !== 'string') {
       throw new ValidationError('Resource ID must be a string');
     }
-    const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-    if (!uuidPattern.test(val)) {
+    if (!UUID_PATTERN.test(val)) {
       throw new ValidationError('Resource ID must be a valid UUID');
     }
   },
@@ -440,8 +480,7 @@ plugin.registerResolverFunction({
     if (typeof resourceId !== 'string') {
       throw new SchemaError('Expected resource ID to resolve to a string');
     }
-    const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-    if (!uuidPattern.test(resourceId)) {
+    if (!UUID_PATTERN.test(resourceId)) {
       throw new SchemaError(`Invalid resource ID format: "${resourceId}"`, {
         tip: 'Resource ID must be a valid UUID (e.g., "12345678-1234-1234-1234-123456789abc")',
       });
