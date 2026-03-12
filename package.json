@@ -1,0 +1,47 @@
+{
+  "name": "@varlock/passbolt-plugin",
+  "description": "Varlock plugin to load secrets from Passbolt",
+  "version": "0.0.1",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    "./plugin": "./dist/plugin.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "dev": "tsup --watch",
+    "build": "tsup",
+    "test": "vitest"
+  },
+  "keywords": [
+    "varlock",
+    "plugin",
+    "varlock-plugin",
+    "passbolt",
+    "secrets",
+    "secret-management",
+    "env",
+    ".env",
+    "dotenv",
+    "environment variables",
+    "config"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "peerDependencies": {
+    "varlock": "*"
+  },
+  "devDependencies": {
+    "@types/node": "^22",
+    "ky": "^1",
+    "openpgp": "^6",
+    "tsup": "^8",
+    "typescript": "^5.9.3",
+    "vitest": "^3"
+  }
+}
