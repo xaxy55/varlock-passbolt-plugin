@@ -1,5 +1,8 @@
 # @varlock/passbolt-plugin
 
+<a href="https://buymeacoffee.com/xaxy55" target="_blank" rel="noopener">
+		<img alt="Buy me a pizza" width="200" src="https://img.buymeacoffee.com/button-api/?text=Buy%20me%20a%20pizza&emoji=%F0%9F%8D%95&slug=xaxy55&button_colour=FFDD00&font_colour=000000&font_family=Cookie&outline_colour=000000&coffee_colour=ffffff" />
+    
 Varlock plugin to load secrets from [Passbolt](https://www.passbolt.com/) — an open-source password manager.
 
 Authenticates via PGP-signed JWT challenge and decrypts secrets using your private key. Supports both legacy plain-string secrets and the v5 JSON format.
